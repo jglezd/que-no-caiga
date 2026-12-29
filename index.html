@@ -32,7 +32,7 @@ button{box-shadow:0 4px 0 #a8721f}button:active{transform:translateY(3px);box-sh
 #touch{flex:1;border:2px dashed #fff5;border-radius:20px;display:flex;align-items:center;justify-content:center;touch-action:none;opacity:.8;padding:10px}
 #padslots{display:flex;gap:8px;justify-content:center}body:has(#cover:not(.hide)) .p,body:has(#lobby:not(.hide)) .p{visibility:hidden}
 canvas{position:fixed;inset:0}
-#back{filter:brightness(.9);transform:scale(1.03);pointer-events:none}
+#back{pointer-events:none}
 #veil{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse 75% 60% at 50% 52%,#0000 40%,#0b0610aa 100%)}
 #cover button{display:block;margin:10px auto;min-width:240px}
 #cover button.sec{font-size:16px;padding:10px 20px;background:#fff3;color:#fff;box-shadow:none}
@@ -72,7 +72,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.shadowMap.enabled=
 renderer.outputEncoding=THREE.sRGBEncoding;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.1;
 document.body.prepend(renderer.domElement);
 const scene=new THREE.Scene();
-const camera=new THREE.PerspectiveCamera(40,1,.5,200);
+const camera=new THREE.PerspectiveCamera(50,1,.5,900);
 function tex(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;draw(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;return t}
 function grain(g,w,h,base,line,n){
   g.fillStyle=base;g.fillRect(0,0,w,h);g.strokeStyle=line;
@@ -85,26 +85,47 @@ const sun=new THREE.DirectionalLight(0xfff0d8,.95);sun.position.set(9,22,11);sun
 sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0005;
 Object.assign(sun.shadow.camera,{left:-13,right:13,top:19,bottom:-13,far:60});scene.add(sun);
 const rim=new THREE.DirectionalLight(0x8ab4ff,.5);rim.position.set(-10,8,-9);scene.add(rim);
+const TOP=9;
 const tableMap=tex(1024,1024,(g,w,h)=>grain(g,w,h,'#6e3b22','#2a1208',420));
-const floor=new THREE.Mesh(new THREE.CylinderGeometry(9,9,.8,64),new THREE.MeshStandardMaterial({map:tableMap,roughness:.45}));
+const floor=new THREE.Mesh(new THREE.CylinderGeometry(TOP,TOP,.8,96),new THREE.MeshStandardMaterial({map:tableMap,roughness:.45}));
 floor.position.y=-.4;floor.receiveShadow=true;scene.add(floor);
 
 // ---- salón: fotografía 360º real ----
 const loader=new THREE.TextureLoader();
 function photo(url,fn){return loader.load(url,t=>{t.encoding=THREE.sRGBEncoding;t.needsUpdate=true;fn&&fn(t)})}
+const FLOOR=-30, EYE=30, ROOM=170;
 const bg=new THREE.Scene();bg.background=new THREE.Color(0x3a2c22);
-photo('room.jpg',t=>{t.mapping=THREE.EquirectangularReflectionMapping;bg.background=t;
-  scene.environment=new THREE.PMREMGenerator(renderer).fromEquirectangular(t).texture});
-const bgCam=new THREE.PerspectiveCamera(72,1,.1,100);bgCam.rotation.order='YXZ';
+// la foto se proyecta sobre una sala con suelo plano, vista por la misma cámara que la mesa
+const dome=new THREE.SphereGeometry(ROOM,256,192);
+{const p=dome.attributes.position;for(let i=0;i<p.count;i++){
+  let x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+  if(EYE+y<FLOOR){const k=(FLOOR-EYE)/y;x*=k;z*=k;y*=k}
+  p.setXYZ(i,x,y+EYE,z)}}
+const roomMat=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,
+  uniforms:{map:{value:null},eye:{value:new THREE.Vector3(0,EYE,0)}},
+  vertexShader:'varying vec3 w;void main(){w=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:`uniform sampler2D map;uniform vec3 eye;varying vec3 w;
+    void main(){vec3 d=normalize(w-eye);vec2 uv=vec2(atan(d.z,d.x)*.15915494+.5,asin(clamp(d.y,-1.,1.))*.31830989+.5);
+    gl_FragColor=vec4(texture2D(map,uv).rgb*.9,1.);}`});
+const roomMesh=new THREE.Mesh(dome,roomMat);roomMesh.visible=false;bg.add(roomMesh);
+photo('room.jpg',t=>{
+  scene.environment=new THREE.PMREMGenerator(renderer).fromEquirectangular(Object.assign(t,{mapping:THREE.EquirectangularReflectionMapping})).texture;
+  const m=new THREE.Texture(t.image);m.wrapS=THREE.RepeatWrapping;m.generateMipmaps=false;m.minFilter=THREE.LinearFilter;m.needsUpdate=true;
+  roomMat.uniforms.map.value=m;roomMesh.visible=true});
+// sombra de la mesa en el suelo
+const blob=new THREE.Mesh(new THREE.PlaneGeometry(34,34),new THREE.MeshBasicMaterial({transparent:true,depthWrite:false,
+  map:tex(256,256,(g)=>{const r=g.createRadialGradient(128,128,10,128,128,128);r.addColorStop(0,'rgba(0,0,0,.6)');r.addColorStop(.6,'rgba(0,0,0,.3)');r.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=r;g.fillRect(0,0,256,256)})}));
+blob.rotation.x=-Math.PI/2;blob.position.y=FLOOR+.1;bg.add(blob);
 const back=new THREE.WebGLRenderer({antialias:false});back.setPixelRatio(1);
-back.outputEncoding=THREE.sRGBEncoding;
+back.setClearColor(0x3a2c22);
 back.domElement.id='back';document.body.prepend(back.domElement);
 const veil=document.createElement('div');veil.id='veil';renderer.domElement.after(veil);
 // tablero de madera, canto y pie
 floor.material.map=photo('table.jpg');floor.material.color.set(0x6e4630);floor.material.roughness=.35;
 const dark=new THREE.MeshStandardMaterial({color:0x2a160c,roughness:.3,metalness:.1});
-const edge=new THREE.Mesh(new THREE.TorusGeometry(9,.4,16,96),dark);edge.rotation.x=Math.PI/2;edge.position.y=-.4;scene.add(edge);
-const leg=new THREE.Mesh(new THREE.CylinderGeometry(1,1.6,30,40),dark);leg.position.y=-15.8;scene.add(leg);
+const edge=new THREE.Mesh(new THREE.TorusGeometry(TOP,.4,16,120),dark);edge.rotation.x=Math.PI/2;edge.position.y=-.4;scene.add(edge);
+const leg=new THREE.Mesh(new THREE.CylinderGeometry(1.1,1.5,-FLOOR-.8,40),dark);leg.position.y=(FLOOR-.8)/2;scene.add(leg);
+const foot=new THREE.Mesh(new THREE.CylinderGeometry(6.5,7,1,64),dark);foot.position.y=FLOOR+.5;scene.add(foot);
 // bloque con cantos biselados
 function bevelBox(w,h,d,r){
   const sh=new THREE.Shape();sh.moveTo(-w/2+r,-h/2+r);sh.lineTo(w/2-r,-h/2+r);sh.lineTo(w/2-r,h/2-r);sh.lineTo(-w/2+r,h/2-r);
@@ -126,7 +147,7 @@ function tone(freq,dur,vol,delay=0){if(!ac)return;const t=ac.currentTime+delay,o
   o.frequency.value=freq;g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+dur)}
 const clack=(d=0)=>{noise(900+Math.random()*900,.09,.8,d);tone(180+Math.random()*80,.08,.3,d)};
 let world,shake=0,fallT=0,focusY=LEVELS*H/2,zoom=1,beat=0;
-let blocks=[],player,wobble,state,held,yaw=.7,pitch=.3,removed;
+let blocks=[],player,wobble,state,held,yaw=.7,pitch=.38,removed;
 const $=id=>document.getElementById(id), say=t=>$('msg').textContent=t;
 
 // eje 'x': el bloque es largo en x y se reparte en z
@@ -179,7 +200,8 @@ function collapse(level,dir){
   state='fall';held=null;fallT=0;shake=.6;$('slots').innerHTML='';
   world=new CANNON.World();world.gravity.set(0,-14,0);world.solver.iterations=15;
   world.defaultContactMaterial.friction=.45;world.defaultContactMaterial.restitution=.1;
-  const table=new CANNON.Body({mass:0,shape:new CANNON.Box(new CANNON.Vec3(9,.4,9))});table.position.y=-.4;world.addBody(table);
+  const table=new CANNON.Body({mass:0,shape:new CANNON.Box(new CANNON.Vec3(TOP,.4,TOP))});table.position.y=-.4;world.addBody(table);
+  const ground=new CANNON.Body({mass:0,shape:new CANNON.Plane()});ground.quaternion.setFromEuler(-Math.PI/2,0,0);ground.position.y=-30;world.addBody(ground);
   const half=new CANNON.Vec3(L/2-.03,H/2-.012,.47);
   blocks.forEach(b=>{
     b.mesh.visible=true;b.mesh.material.emissive.set(0);
@@ -459,10 +481,10 @@ function loop(now){
   focusY+=((held&&state==='play'?held.level*H:state==='fall'?h*.25:h/2)-focusY)*k;
   zoom+=((held&&state==='play'?.72:1)-zoom)*k;
   shake*=Math.exp(-dt*3);
-  const dist=Math.min(33,Math.max(23,15.5/camera.aspect))*zoom;
+  const dist=Math.min(33,Math.max(20,13/camera.aspect))*zoom;
   camera.position.set(Math.sin(yaw)*Math.cos(pitch)*dist+(Math.random()-.5)*shake,focusY+Math.sin(pitch)*dist+(Math.random()-.5)*shake,Math.cos(yaw)*Math.cos(pitch)*dist);
-  camera.lookAt(0,focusY+.3,0);
-  bgCam.quaternion.copy(camera.quaternion);bgCam.rotateX(pitch*.45);bgCam.aspect=camera.aspect;bgCam.updateProjectionMatrix();back.render(bg,bgCam);renderer.render(scene,camera);requestAnimationFrame(loop);
+  camera.lookAt(0,focusY-.6,0);
+  back.render(bg,camera);renderer.render(scene,camera);requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 </script>
